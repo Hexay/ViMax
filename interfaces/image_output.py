@@ -3,6 +3,7 @@ import cv2
 from typing import List, Literal, Optional, Union
 from PIL import Image
 
+from utils.download import publish
 from utils.image import download_image
 
 
@@ -46,7 +47,8 @@ class ImageOutput:
         Args:
             path (str): Path where the image will be saved.
         """
-        self.data.save(path)
+        with publish(path) as pending:
+            self.data.save(pending)
 
     def save_np(self, path: str) -> None:
         """Save a numpy array to the specified path.

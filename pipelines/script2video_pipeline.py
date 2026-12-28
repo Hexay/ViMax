@@ -19,7 +19,9 @@ from langchain.chat_models import init_chat_model
 from tools.render_backend import RenderBackend
 from tools.image_orientation import check_keyframe_shape, keyframe_options
 from utils.provider_presets import resolve_chat_model_config
+from utils.download import publish
 from utils.image_selection import DEFAULT_IMAGE_CANDIDATES, image_candidate_count_from_config, validate_image_candidate_count
+from utils.paid_requests import ensure_not_stopped, free_wait, gather_paid
 
 
 
@@ -311,7 +313,10 @@ class Script2VideoPipeline:
             for shot_description in shot_descriptions
         ]
         tasks.extend(video_tasks)
-        await asyncio.gather(*tasks)
+        await gather_paid(
+            *tasks,
+            on_failure=lambda exc: _emit_render_progress(progress, "render_step_failed", f"Waiting for requests in progress after {type(exc).__name__}: {exc}", {"error_type": type(exc).__name__}),
+        )
 
         final_video_path = os.path.join(self.working_dir, "final_video.mp4")
         if os.path.exists(final_video_path):
@@ -353,7 +358,8 @@ class Script2VideoPipeline:
 
         else:
             if camera.parent_shot_idx is not None:
-                await self.frame_events[camera.parent_shot_idx]["first_frame"].wait()
+                with free_wait():
+                    await self.frame_events[camera.parent_shot_idx]["first_frame"].wait()
             print(f"🖼️ Starting first_frame generation for shot {first_shot_idx}...")
             _emit_render_progress(progress, "frame_start", f"Generating first frame for shot {first_shot_idx}", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame"})
             available_image_path_and_text_pairs = []
@@ -418,6 +424,7 @@ class Script2VideoPipeline:
                 else:
                     print(f"🔍 Selecting reference images and generating prompt for first_frame of shot {first_shot_idx}...")
                     _emit_render_progress(progress, "frame_prompt_start", f"Selecting references for first frame of shot {first_shot_idx}", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame"})
+                    ensure_not_stopped()
                     ff_selector_output = await self.reference_image_selector.select_reference_images_and_generate_prompt(
                         available_image_path_and_text_pairs=available_image_path_and_text_pairs,
                         frame_description=shot_descriptions[first_shot_idx].ff_desc
@@ -447,7 +454,8 @@ class Script2VideoPipeline:
                 print(f"☑️ Generated first_frame for shot {first_shot_idx}, saved to {first_shot_ff_path}.")
                 _emit_render_progress(progress, "frame_done", f"Generated first frame for shot {first_shot_idx}", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame", "path": first_shot_ff_path})
             else:
-                shutil.copy(new_camera_image_path, first_shot_ff_path)
+                with publish(first_shot_ff_path) as pending:
+                    shutil.copy(new_camera_image_path, pending)
                 self.frame_events[first_shot_idx]["first_frame"].set()
                 print(f"☑️ Generated first_frame for shot {first_shot_idx}, saved to {first_shot_ff_path}.")
                 _emit_render_progress(progress, "frame_done", f"Generated first frame for shot {first_shot_idx}", {"camera_idx": camera.idx, "shot_idx": first_shot_idx, "frame_type": "first_frame", "path": first_shot_ff_path})
@@ -498,8 +506,8 @@ class Script2VideoPipeline:
                 normal_tasks.append(last_frame_task)
 
 
-        await asyncio.gather(*priority_tasks)
-        await asyncio.gather(*normal_tasks)
+        await gather_paid(*priority_tasks)
+        await gather_paid(*normal_tasks)
         _emit_render_progress(progress, "camera_frames_done", f"Frames for camera {camera.idx} ready", {"camera_idx": camera.idx, "active_shot_idxs": camera.active_shot_idxs})
 
 
@@ -515,9 +523,10 @@ class Script2VideoPipeline:
             _emit_render_progress(progress, "video_clip_exists", f"Video clip for shot {shot_description.idx} already exists", {"shot_idx": shot_description.idx, "path": video_path})
         else:
             _emit_render_progress(progress, "video_clip_waiting_for_frames", f"Waiting for frames before video clip {shot_description.idx}", {"shot_idx": shot_description.idx})
-            await self.frame_events[shot_description.idx]["first_frame"].wait()
-            if shot_description.variation_type in ["medium", "large"]:
-                await self.frame_events[shot_description.idx]["last_frame"].wait()
+            with free_wait():
+                await self.frame_events[shot_description.idx]["first_frame"].wait()
+                if shot_description.variation_type in ["medium", "large"]:
+                    await self.frame_events[shot_description.idx]["last_frame"].wait()
 
             frame_paths = []
             frame_paths.append(os.path.join(self.working_dir, "shots", f"{shot_description.idx}", "first_frame.png"))
@@ -547,6 +556,7 @@ class Script2VideoPipeline:
         candidates_save_dir: str | None = None,
         progress: Callable[[str, str, Dict[str, Any] | None], None] | None = None,
     ) -> ImageOutput:
+        ensure_not_stopped()
         count = validate_image_candidate_count(self.num_image_candidates if num_candidates is None else num_candidates)
         options = keyframe_options(self.aspect_ratio, size)
         if count == 1:
@@ -637,6 +647,7 @@ class Script2VideoPipeline:
                 reason = "Only one valid candidate; VLM comparison skipped."
                 selection["selection_method"] = "single_valid_candidate"
             else:
+                ensure_not_stopped()
                 selection["status"] = "selecting"
                 save_selection()
                 _emit_render_progress(progress, "image_selection_start", f"VLM selecting from {len(valid)} candidates", {"count": len(valid)})
@@ -704,6 +715,7 @@ class Script2VideoPipeline:
             else:
                 print(f"🔍 Selecting reference images and generating prompt for {frame_type} frame of shot {shot_idx}...")
                 _emit_render_progress(progress, "frame_prompt_start", f"Selecting references for {frame_type} of shot {shot_idx}", {"shot_idx": shot_idx, "frame_type": frame_type})
+                ensure_not_stopped()
                 selector_output = await self.reference_image_selector.select_reference_images_and_generate_prompt(
                     available_image_path_and_text_pairs=available_image_path_and_text_pairs,
                     frame_description=frame_desc

@@ -433,6 +433,7 @@ class ViMaxAdapters:
                 "session_id": session_id,
                 "error": error_text,
                 "wrapped_error": wrapped_error_text,
+                "other_errors": [sanitize_error_text(note) for note in getattr(exc, "__notes__", [])],
                 "present": [path for path, present in checklist.items() if present],
                 "missing": [path for path, present in checklist.items() if not present],
             }
@@ -572,6 +573,8 @@ def _pipeline_progress(runtime: ToolRuntimeContext | None, session_id: str, *, s
             payload["workflow"] = workflow
         if scene_index is not None:
             payload["scene_index"] = scene_index
+        if stage == "render_step_failed":
+            message = sanitize_error_text(message)
         runtime.emit_progress(message, stage=stage, metadata=payload)
 
     return emit

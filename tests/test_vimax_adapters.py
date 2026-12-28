@@ -59,7 +59,9 @@ class FailRenderIdeaPipeline(FakeIdeaPipeline):
 
 class FailRender403IdeaPipeline(FakeIdeaPipeline):
     async def __call__(self, idea, user_requirement, style, quiet=False, progress=None):
-        raise RuntimeError("OpenRouter video create failed with HTTP 403: {'error': {'message': 'Key limit exceeded (total limit). Manage it using token sk-short', 'code': 403}}")
+        error = RuntimeError("OpenRouter video create failed with HTTP 403: {'error': {'message': 'Key limit exceeded (total limit). Manage it using token sk-short', 'code': 403}}")
+        error.add_note("Also failed: RuntimeError: bad key sk-other")
+        raise error
 
 
 class NoisyRenderIdeaPipeline(FakeIdeaPipeline):
@@ -451,6 +453,7 @@ class ViMaxAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(result.metadata["retryable"])
             self.assertIn("<redacted>", result.metadata["error"])
             self.assertNotIn("sk-short", result.metadata["error"])
+            self.assertEqual(result.metadata["other_errors"], ["Also failed: RuntimeError: bad key sk-<redacted>"])
             status = json.loads((Path(tmp) / record["working_dir"] / "render_status.json").read_text(encoding="utf-8"))
             self.assertFalse(status["retryable"])
             self.assertNotIn("sk-short", status["error"])

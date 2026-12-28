@@ -2,6 +2,8 @@ import asyncio
 import time
 from typing import Optional
 
+from utils.paid_requests import ensure_not_stopped, free_wait
+
 
 class RateLimiter:
     """
@@ -51,6 +53,7 @@ class RateLimiter:
             # Rate limiting is disabled
             return
 
+        ensure_not_stopped()
         while True:
             message = None
             async with self.lock:
@@ -91,4 +94,5 @@ class RateLimiter:
 
             if message:
                 print(message)
-            await asyncio.sleep(wait_time)
+            with free_wait():
+                await asyncio.sleep(wait_time)

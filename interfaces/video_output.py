@@ -2,6 +2,7 @@ import asyncio
 from typing import List, Literal, Optional, Union
 from PIL import Image
 
+from utils.download import publish
 from utils.video import download_video
 
 
@@ -34,7 +35,7 @@ class VideoOutput:
         Args:
             path (str): Path where the video will be saved.
         """
-        with open(path, 'wb') as f:
+        with publish(path) as pending, open(pending, 'wb') as f:
             f.write(self.data)
 
     def save(self, path: str) -> None:
